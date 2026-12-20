@@ -1,0 +1,358 @@
+const PROVIDER = "wb2api"
+const PROVIDER_NAME = "wb2api 自建网关"
+const DEFAULT_BASE_URL = "http://127.0.0.1:7863/v1"
+const CHAT = "@ai-sdk/openai-compatible"
+const MODALITIES = ["text", "image", "audio", "video", "pdf"]
+const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"])
+
+function privateIPv4(hostname) {
+  const parts = hostname.split(".").map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false
+  return parts[0] === 10 ||
+    parts[0] === 127 ||
+    (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+    (parts[0] === 192 && parts[1] === 168) ||
+    (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127)
+}
+
+function plainHTTPAllowed(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  return host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".ts.net") ||
+    host.endsWith(".local") ||
+    host.endsWith(".lan") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".home.arpa") ||
+    (/^[a-z0-9-]+$/.test(host) && !host.includes(".")) ||
+    host === "::1" ||
+    (host.includes(":") && /^(fc|fd|fe[89ab])/i.test(host)) ||
+    privateIPv4(host)
+}
+
+function normalizeBaseURL(value) {
+  const text = String(value ?? "").trim() || DEFAULT_BASE_URL
+  let url
+  try {
+    url = new URL(text)
+  } catch {
+    throw new Error("请输入有效的 wb2api 地址，例如 http://127.0.0.1:7863/v1")
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || text.includes("?") || text.includes("#")) {
+    throw new Error("地址只允许 HTTP(S)，且不能包含账号、密码、查询参数或片段")
+  }
+  if (!["/", "/v1", "/v1/"].includes(url.pathname)) {
+    throw new Error("地址请填写 wb2api 站点根目录或以 /v1 结尾的地址")
+  }
+  if (url.protocol === "http:" && !plainHTTPAllowed(url.hostname)) {
+    throw new Error("公网地址必须使用 HTTPS；回环、内网和 Tailscale 地址可使用 HTTP")
+  }
+  url.pathname = "/v1"
+  return url.href.replace(/\/$/, "")
+}
+
+function rootURL(baseURL) {
+  return baseURL.slice(0, -3)
+}
+
+function baseURLOf(auth) {
+  return auth?.metadata?.baseURL ?? auth?.baseURL ?? DEFAULT_BASE_URL
+}
+
+async function readJSON(fetcher, auth, path, { root = false } = {}) {
+  const baseURL = normalizeBaseURL(baseURLOf(auth))
+  const url = (root ? rootURL(baseURL) : baseURL) + path
+  const response = await fetcher(url, {
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${auth.key}`,
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok) {
+    throw Object.assign(new Error(`wb2api 请求失败（HTTP ${response.status}）`), { status: response.status })
+  }
+  return response.json()
+}
+
+async function listModels(fetcher, auth) {
+  const value = await readJSON(fetcher, auth, "/models")
+  if (!Array.isArray(value?.data)) throw new Error("wb2api 的 /v1/models 返回格式不正确")
+  return value.data
+}
+
+function chatModel(model) {
+  if (!model || typeof model.id !== "string" || !model.id || ["__proto__", "prototype", "constructor"].includes(model.id)) return false
+  if (model.image_generation === true || model.video_generation === true) return false
+  const output = model.modalities?.output
+  return !Array.isArray(output) || output.includes("text")
+}
+
+function effortsOf(model) {
+  const levels = []
+  for (const item of model.supported_reasoning_levels ?? []) {
+    const effort = typeof item === "string" ? item : item?.effort
+    if (EFFORTS.has(effort) && !levels.includes(effort)) levels.push(effort)
+  }
+  if (!levels.length) {
+    for (const option of model.reasoning_options ?? []) {
+      if (option?.type === "toggle" && !levels.includes("none")) levels.push("none")
+      if (option?.type !== "effort") continue
+      for (const effort of option.values ?? []) {
+        if (EFFORTS.has(effort) && !levels.includes(effort)) levels.push(effort)
+      }
+    }
+  }
+  return levels
+}
+
+function rateOf(model) {
+  if (typeof model.credits !== "string") return undefined
+  const match = model.credits.trim().match(/x\s*\d+(?:\.\d+)?/i)
+  return match ? match[0].replace(/\s+/g, "").toLowerCase() : undefined
+}
+
+function capabilityModalities(values, fallback) {
+  const selected = Array.isArray(values) && values.length ? values : fallback
+  return Object.fromEntries(MODALITIES.map((name) => [name, selected.includes(name)]))
+}
+
+function positiveNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : undefined
+}
+
+function modelOf(provider, model, auth) {
+  const id = model.id
+  const base = provider.models?.[id] ?? {}
+  const baseInput = MODALITIES.filter((name) => base.capabilities?.input?.[name])
+  const baseOutput = MODALITIES.filter((name) => base.capabilities?.output?.[name])
+  const input = Array.isArray(model.modalities?.input) ? model.modalities.input : baseInput.length ? baseInput : ["text"]
+  const output = Array.isArray(model.modalities?.output) ? model.modalities.output : baseOutput.length ? baseOutput : ["text"]
+  const efforts = effortsOf(model)
+  const limit = { ...base.limit }
+  const context = positiveNumber(model.limit?.context ?? model.context_length)
+  const outputLimit = positiveNumber(model.limit?.output ?? model.max_output_tokens)
+  if (context) limit.context = context
+  if (outputLimit) limit.output = outputLimit
+  const rate = rateOf(model)
+  return {
+    ...base,
+    id,
+    providerID: PROVIDER,
+    name: typeof model.name === "string" && model.name.trim() ? model.name : base.name ?? id,
+    api: { id, url: normalizeBaseURL(baseURLOf(auth)), npm: CHAT },
+    ...(Object.keys(limit).length ? { limit } : {}),
+    capabilities: {
+      ...base.capabilities,
+      reasoning: model.reasoning === true || efforts.length > 0,
+      attachment: input.some((name) => name !== "text"),
+      toolcall: model.tool_call === true,
+      input: capabilityModalities(model.modalities?.input, input),
+      output: capabilityModalities(model.modalities?.output, output),
+    },
+    variants: efforts.length ? Object.fromEntries(efforts.map((effort) => [effort, { reasoningEffort: effort }])) : base.variants ?? {},
+    options: base.options ?? {},
+    headers: base.headers ?? {},
+    status: "active",
+    ...(rate ? { rate } : {}),
+  }
+}
+
+function numberText(value) {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value)
+}
+
+function creditNumber(value) {
+  if (value == null || value === "") return undefined
+  const number = Number(value)
+  return Number.isFinite(number) && number >= 0 ? number : undefined
+}
+
+const DAY = 86400000
+const REALMS = [["cn", "CN"], ["global", "Global"]]
+const PRIORITY = "expiring-free"
+const expiryClock = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+})
+
+// wb2api aggregates each account's packages by UTC+8 day. The timestamp is
+// that day's earliest deadline. Never infer a date from credits_expiring.
+function nextExpiry(status, realm, now) {
+  if (!Array.isArray(status?.accounts)) return
+  let first
+  for (const a of status.accounts) {
+    if (a?.realm !== realm || a.disabled || !(creditNumber(a.credits) > 0)) continue
+    const buckets = Array.isArray(a.credits_expiry_buckets) && a.credits_expiry_buckets.length
+      ? a.credits_expiry_buckets
+      : [{ expires_at: a.credits_earliest_expiry, remain: a.credits_earliest_remaining }]
+    const eligible = !a.paused && !a.cooling && !a.reserve_blocked && !a.daily_credit_capped &&
+      !(a.in_flight_max > 0 && a.in_flight >= a.in_flight_max)
+    let left = Number(a.credits)
+    const rows = buckets.map(b => ({
+      at: typeof b?.expires_at === "string" && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(b.expires_at)
+        ? Date.parse(b.expires_at) : NaN,
+      amount: creditNumber(b?.remain),
+      estimated: !!b?.estimated,
+    })).filter(b => b.at > now && b.amount > 0).sort((x, y) => x.at - y.at)
+    for (const row of rows) {
+      if (left <= 0 || (first && row.at > first.at)) break
+      const amount = Math.min(left, row.amount)
+      left -= amount
+      if (!first || row.at < first.at) first = { at: row.at, amount: 0, estimated: false, eligible: false }
+      first.amount += amount
+      first.estimated ||= row.estimated
+      first.eligible ||= eligible
+    }
+  }
+  return first
+}
+
+function balanceText(available, quota) {
+  return numberText(available) + (quota !== undefined ? " / " + numberText(quota) : "") + " credits"
+}
+
+function usageOf(status, { now = Date.now(), freePriority = false } = {}) {
+  const total = creditNumber(status?.total)
+  const healthy = creditNumber(status?.healthy)
+  const available = creditNumber(status?.credits?.available)
+  const quota = creditNumber(status?.credits?.quota)
+  const plan = total !== undefined && healthy !== undefined ? `WorkBuddy 账号池 · ${healthy}/${total} 健康` : "WorkBuddy 账号池"
+  const windows = []
+  const realms = REALMS.map(([realm, label]) => {
+    const row = status?.credits?.by_realm?.[realm]
+    const balance = creditNumber(row?.available)
+    const expiry = balance > 0 ? nextExpiry(status, realm, now) : undefined
+    return { realm, name: label + " 积分", balance, quota: creditNumber(row?.quota), expiry }
+  }).filter(r => r.balance !== undefined)
+  // Older servers only expose a pool balance. Avoid counting the same
+  // credits twice when both regional wallets can be used for routing.
+  const scoped = Array.isArray(status?.accounts) && realms.length > 0 &&
+    (realms.length === REALMS.length || available === undefined || realms[0].balance === available)
+  if (available !== undefined) {
+    const text = balanceText(available, quota)
+    windows.push({ name: "账号池积分", ...(scoped
+      ? { display: text, aside: true }
+      : { balance: available, balanceText: text, unit: "credits" }) })
+  }
+  for (const { realm, name, balance, quota, expiry } of realms) {
+    const text = balanceText(balance, quota)
+    const wallet = scoped || expiry
+      ? { name, model: realm + ":", balance, balanceText: text, unit: "credits" }
+      : { name, display: text, aside: true }
+    windows.push(wallet)
+    if (!expiry) continue
+    const amount = Math.min(balance, expiry.amount)
+    if (expiry.estimated || !expiry.eligible) {
+      const reason = expiry.estimated ? "推算" : "暂不可调度"
+      windows.push({ name: name + "到期", aside: true,
+        display: `${numberText(amount)} 分 · ${expiryClock.format(expiry.at)} 北京时间（${reason}）` })
+      continue
+    }
+    wallet.runsOutAt = new Date(expiry.at).toISOString()
+    wallet.runsOut = amount
+    // /status doesn't say whether a pack was purchased or granted.
+    if (freePriority && expiry.at - now <= DAY) wallet.free = true
+  }
+  return { plan, windows }
+}
+
+function signInError(error) {
+  if (/UnexpectedRedirect|unexpected redirect/i.test(error?.message ?? "")) {
+    return "网关返回了重定向。请核对 wb2api 的协议和端口（默认 7863），直接填写最终地址。"
+  }
+  return error?.message ?? String(error)
+}
+
+export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = {}) => ({
+  async config(config) {
+    config.provider ??= {}
+    config.provider[PROVIDER] ??= {
+      name: PROVIDER_NAME,
+      npm: CHAT,
+      api: DEFAULT_BASE_URL,
+      models: {},
+    }
+  },
+
+  auth: {
+    provider: PROVIDER,
+    options: [{
+      key: PRIORITY,
+      label: "24 小时内到期的赠分优先",
+      description: "仅在确认临期积分都是赠分后开启。按区域标记给免费额度优先分组，可能消耗同区域的其他积分。适用于所有 wb2api 实例。",
+      default: false,
+    }],
+    methods: [{
+      type: "api",
+      label: "wb2api 网关地址和 API key",
+      prompts: [
+        {
+          type: "text",
+          key: "baseURL",
+          message: "wb2api 地址（根目录或 /v1）",
+          placeholder: DEFAULT_BASE_URL,
+        },
+        { type: "password", key: "apiKey", message: "wb2api API key" },
+      ],
+      async authorize(inputs) {
+        try {
+          const baseURL = normalizeBaseURL(inputs?.baseURL)
+          const key = String(inputs?.apiKey ?? "").trim().replace(/^Bearer\s+/i, "")
+          if (!key) throw new Error("请填写 wb2api API key")
+          const models = await listModels(fetcher, { baseURL, key })
+          if (!models.some(chatModel)) throw new Error("wb2api 没有返回聊天模型，请先检查账号池和模型目录")
+          return { type: "success", key, metadata: { baseURL, email: new URL(baseURL).host } }
+        } catch (error) {
+          return { type: "failed", error: signInError(error) }
+        }
+      },
+    }],
+
+    async loader(getAuth) {
+      const auth = await getAuth()
+      if (auth?.type !== "api" || !auth.key) return {}
+      return { baseURL: normalizeBaseURL(baseURLOf(auth)), apiKey: auth.key }
+    },
+
+    async usage(getAuth) {
+      const auth = await getAuth()
+      if (auth?.type !== "api" || !auth.key) return { error: "请登录 wb2api 网关" }
+      try {
+        const status = await readJSON(fetcher, auth, "/status", { root: true })
+        return usageOf(status, { freePriority: _input?.magpie?.option?.(PROVIDER, PRIORITY) === true })
+      } catch (error) {
+        return { error: signInError(error), signIn: error?.status === 401 ? "expired" : "kept" }
+      }
+    },
+  },
+
+  provider: {
+    id: PROVIDER,
+    async models(provider, { auth } = {}) {
+      if (auth?.type !== "api" || !auth.key) return provider.models
+      try {
+        const models = await listModels(fetcher, auth)
+        return Object.fromEntries(models.filter(chatModel).map((model) => [model.id, modelOf(provider, model, auth)]))
+      } catch (error) {
+        if (error?.status === 401) throw Object.assign(error, { signIn: "expired" })
+        throw error
+      }
+    },
+  },
+})
+
+export const _internal = {
+  CHAT,
+  DEFAULT_BASE_URL,
+  normalizeBaseURL,
+  rootURL,
+  baseURLOf,
+  chatModel,
+  effortsOf,
+  rateOf,
+  modelOf,
+  usageOf,
+}
