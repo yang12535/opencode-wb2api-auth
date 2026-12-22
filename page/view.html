@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>WB 积分</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: light;
+        --bg: #f5f7fa;
+        --panel: #fff;
+        --ink: #172338;
+        --dim: #55667b;
+        --line: #dde4ee;
+        --accent: #1260b5;
+        --green: #02795e;
+        --gold: #9a5700;
+        --soft: #eaf2ff;
+      }
+      :root.dark {
+        color-scheme: dark;
+        --bg: #101521;
+        --panel: #161e2d;
+        --ink: #eff4fc;
+        --dim: #98a9c1;
+        --line: #2a364a;
+        --accent: #83baff;
+        --green: #53dbb4;
+        --gold: #ffc562;
+        --soft: #223957;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          14px/1.55 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        max-width: 1540px;
+        margin: auto;
+        padding: clamp(14px, 3vw, 40px);
+      }
+      header,
+      .row,
+      nav,
+      footer {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      header,
+      footer {
+        justify-content: space-between;
+      }
+      h1 {
+        font-size: 23px;
+        letter-spacing: -0.6px;
+        margin: 0;
+      }
+      small,
+      .dim,
+      footer {
+        font-size: 12px;
+        color: var(--dim);
+      }
+      button,
+      input,
+      select {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: inherit;
+        padding: 7px 12px;
+        font: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      button:hover,
+      select:hover,
+      input:focus {
+        border-color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      nav {
+        gap: 20px;
+        border-bottom: 1px solid var(--line);
+        margin: 16px 0;
+      }
+      nav button {
+        background: none;
+        border: none;
+        border-radius: 0;
+        border-bottom: 2px solid transparent;
+        padding: 10px 0;
+        color: var(--dim);
+      }
+      nav button[aria-selected="true"] {
+        color: var(--accent);
+        border-color: currentColor;
+        font-weight: 650;
+      }
+      #cards {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        margin: 20px 0;
+      }
+      article,
+      .box {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      article {
+        padding: 16px 20px;
+      }
+      article b {
+        font-size: 25px;
+        font-weight: 600;
+        letter-spacing: -0.5px;
+        display: block;
+        margin: 4px 0;
+      }
+      .box {
+        overflow: auto;
+        margin: 14px 0;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        white-space: nowrap;
+      }
+      th,
+      td {
+        padding: 11px 15px;
+        border-bottom: 1px solid var(--line);
+      }
+      th {
+        font-weight: 500;
+        font-size: 12px;
+        color: var(--dim);
+        background: color-mix(in srgb, var(--bg) 55%, transparent);
+      }
+      tr:last-child td {
+        border: 0;
+      }
+      tbody tr:hover {
+        background: var(--soft);
+      }
+      td:last-child,
+      th:last-child {
+        text-align: right;
+      }
+      .cn,
+      .good {
+        color: var(--green);
+      }
+      .gl {
+        color: var(--accent);
+      }
+      .warn,
+      #warn {
+        color: var(--gold);
+      }
+      code {
+        font:
+          13px ui-monospace,
+          monospace;
+      }
+      strong {
+        font-weight: 600;
+      }
+      .pill {
+        display: inline-block;
+        background: color-mix(in srgb, currentColor 10%, transparent);
+        border-radius: 5px;
+        font-size: 12px;
+        padding: 2px 6px;
+        margin: 2px 5px 2px 0;
+      }
+      progress {
+        display: block;
+        accent-color: var(--accent);
+        width: 100%;
+        height: 7px;
+        margin: 4px 0;
+      }
+      #search {
+        min-width: 100px;
+        width: min(235px, 100%);
+      }
+      #count {
+        margin-left: auto;
+      }
+      #warn {
+        font-size: 13px;
+      }
+      #warn:empty {
+        display: none;
+      }
+      #hint {
+        margin-top: 12px;
+      }
+      .empty {
+        text-align: center !important;
+        padding: 46px;
+        color: var(--dim);
+      }
+      @media (max-width: 570px) {
+        article {
+          padding: 10px;
+        }
+        article b {
+          font-size: 20px;
+        }
+        #cards {
+          gap: 8px;
+        }
+        nav {
+          gap: 14px;
+        }
+        th,
+        td {
+          padding: 9px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>WB 积分</h1>
+        <div class="row"><small id="updated">正在同步…</small><button id="sync">刷新</button></div>
+      </header>
+      <section id="cards"></section>
+      <p id="warn" role="status"></p>
+      <nav>
+        <button data-key="calls" aria-selected="true">请求明细</button><button data-key="rows">限流映射</button
+        ><button data-key="models">模型与档位</button>
+      </nav>
+      <div class="row">
+        <select aria-label="区域" id="realm">
+          <option value="">全部区域</option>
+          <option value="cn:">CN 国内</option>
+          <option value="global:">GL 国际</option></select
+        ><input id="search" type="search" aria-label="模型" placeholder="搜索模型 ID" /><select
+          aria-label="筛选"
+          id="mode"
+        ></select
+        ><small id="count"></small>
+      </div>
+      <div class="box">
+        <table>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <footer>
+        <span id="summary"></span>
+        <div class="row"><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
+      </footer>
+      <div id="hint" class="dim"></div>
+    </main>
+    <script nonce="__NONCE__">
+      const $ = (s) => document.querySelector(s)
+      const theme = new URLSearchParams(location.search).get("theme")
+      document.documentElement.classList.toggle(
+        "dark",
+        theme ? theme === "dark" : matchMedia("(prefers-color-scheme:dark)").matches,
+      )
+      const esc = (s) => String(s ?? "—").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";")
+      const num = (n) => (n == null ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 8 }))
+      const short = (n) =>
+        n >= 1e6 ? num(+(n / 1e6).toFixed(2)) + "M" : n >= 1e3 ? num(+(n / 1e3).toFixed(1)) + "K" : num(n)
+      const time = (t) => (t ? new Date(t).toLocaleString("sv-SE").slice(5) : "—")
+      const region = (r) => (r.id.startsWith("cn:") ? "cn" : r.id.startsWith("global:") ? "gl" : "?")
+      const pill = (s, c = "") => '<span class="pill ' + c + '">' + esc(s) + "</span>"
+      const model = (r) =>
+        pill(region(r).toUpperCase(), region(r)) +
+        " <code>" +
+        esc(r.id.replace(/^(cn|global):/, "")) +
+        "</code>" +
+        (r.pool ? " · #" + r.pool : "")
+      const sub = (s) => "<div class=dim>" + esc(s) + "</div>"
+      const total = (a) =>
+        a.some((r) => r.credits != null) ? num(+a.reduce((s, r) => s + (r.credits ?? 0), 0).toFixed(8)) + " 分" : "—"
+      const cost = (r) =>
+        r.credits == null
+          ? "—"
+          : '<strong class="' + region(r) + '">' + region(r) + " -" + num(r.credits) + "分</strong>"
+      const labels = {
+        calls: ["时间", "模型", "状态", "输入 / 输出", "耗时", "消耗积分"],
+        rows: ["模型", "倍率", "模式 / 窗口", "单账号", "池用量 / 配额", "可用账号", "全满后兜底"],
+        models: ["模型 / 能力", "积分倍率", "网关 / 默认", "支持的思考档位", "上下文", "最大输出"],
+      }
+      const modes = {
+        calls: ["全部请求", "今日", "已扣分", "免费", "未回报"],
+        rows: ["全部状态", "仅受限", "仅手动"],
+        models: ["全部模型", "免费", "支持视觉", "支持工具", "可关思考"],
+      }
+      const hints = {
+        calls: "顶部累计最近 5,000 条以内的本机 WB 请求（日志末尾 32 MiB）。合计只计网关回报的积分，未回报显示 —。",
+        rows: "推算配额仅供参考。最早滚出表示首批用量离开滚动窗口的时间。",
+        models: "面板包含隐藏模型和同名变体。MG 聊天目录仅注册网关公开的聊天模型。",
+      }
+      let key = "calls",
+        page = 1,
+        data = { calls: [], pools: [] }
+      function row(r) {
+        if (key === "calls")
+          return [
+            time(r.t),
+            model(r),
+            pill(r.status, r.status >= 200 && r.status < 300 ? "good" : "warn"),
+            num(r.input) + " / " + num(r.output),
+            r.ms == null ? "—" : num(r.ms / 1000) + " s",
+            cost(r),
+          ]
+        if (key === "models")
+          return [
+            model(r) +
+              "<div>" +
+              r.badges.map((b) => pill(b, "warn")).join("") +
+              (r.hidden ? pill("隐藏") : "") +
+              "</div>",
+            esc(r.rate) +
+              " " +
+              (r.promo ? pill(r.promo, "good") : "") +
+              (r.rateWas ? " <s>" + esc(r.rateWas) + "</s>" : ""),
+            esc(r.gateway) + " / " + esc(r.default),
+            r.levels.map((l) => pill(l === "none" ? "off（可关）" : l)).join("") || (r.default ? pill("固定档 · " + r.default) : "—"),
+            short(r.context),
+            short(r.output),
+          ]
+        const pct = r.max > 0 && r.tokens != null ? (100 * r.tokens) / r.max : null
+        const budget = r.budget > 0 ? sub(num(r.credits) + " / " + num(r.budget) + " 分") : ""
+        return [
+          model(r) + sub(r.order === "account_first" ? "先换号" : r.order === "model_first" ? "先换模型" : r.order),
+          r.rate == null ? "—" : "×" + num(r.rate),
+          esc({ follow: "跟随上游", manual: "手动", preset: "预设" }[r.source] || r.source) +
+            sub(r.span ? num(r.span / 3600) + " 小时" : "—"),
+          (r.single > 0 ? short(r.single) : "—") + (r.inferred ? " 推算" : ""),
+          short(r.tokens) +
+            " / " +
+            (r.max ? short(r.max) : "—") +
+            (pct != null ? " · " + pct.toFixed(1) + '%<progress max="100" value="' + pct + '"></progress>' : "") +
+            budget +
+            (r.earliest ? sub("最早滚出 " + time(r.earliest)) : ""),
+          num(r.available) +
+            " / " +
+            num(r.count) +
+            " " +
+            pill(
+              r.degrading ? "降级中" : { locked: "受限", partial: "紧张", ok: "正常" }[r.state] || "未知",
+              r.state === "ok" ? "good" : "warn",
+            ),
+          esc(r.hit === "reject" ? "返回 429" : r.fallback?.join(" → ") || (r.hit === "degrade" ? "返回 429" : r.hit)),
+        ]
+      }
+      function render() {
+        const { calls, pools } = data
+        $("#cards").innerHTML = ["cn", "gl"]
+          .map((regionID, i) => {
+            const a = calls.filter((r) => region(r) === regionID),
+              realm = i ? "global" : "cn"
+            const caps =
+              pools
+                .map((p) => {
+                  const limits = p.breakdown?.[realm] || []
+                  if (!limits.length) return "上限未知"
+                  const per =
+                    new Set(limits).size === 1
+                      ? "单号 " + limits[0] + " × " + limits.length + " 个账号"
+                      : "各号 " + limits.join(" + ")
+                  return per + " = " + p.caps[realm] + " · 占用 " + num(p.busy[realm])
+                })
+                .join(" / ") || "—"
+            return (
+              '<article><strong class="' +
+              regionID +
+              '">' +
+              (i ? "GL 国际 · 已消耗" : "CN 国内 · 已消耗") +
+              "</strong><b>" +
+              total(a) +
+              "</b><small>" +
+              num(a.length) +
+              " 次请求 · 未回报 " +
+              a.filter((r) => r.credits == null).length +
+              " 次</small>" +
+              sub("并发 · " + caps) +
+              "</article>"
+            )
+          })
+          .join("")
+        const mode = $("#mode").selectedIndex,
+          search = $("#search").value.trim().toLowerCase()
+        const a = (
+          key === "calls"
+            ? calls
+            : pools.flatMap((p, i) => p[key].map((r) => ({ ...r, pool: pools.length > 1 ? i + 1 : 0 })))
+        ).filter((r) => {
+          if (!r.id.startsWith($("#realm").value) || !r.id.toLowerCase().includes(search)) return false
+          if (!mode) return true
+          if (key === "calls")
+            return [
+              true,
+              new Date(r.t).toDateString() === new Date().toDateString(),
+              r.credits > 0,
+              r.credits === 0,
+              r.credits == null,
+            ][mode]
+          if (key === "rows") return mode === 1 ? r.state !== "ok" : r.source === "manual"
+          return [true, r.free, r.badges.includes("视觉"), r.badges.includes("工具"), r.levels.includes("none")][mode]
+        })
+        if (key === "models")
+          a.sort((x, y) => Number(x.rate?.slice(1) ?? Infinity) - Number(y.rate?.slice(1) ?? Infinity))
+        const n = Math.max(1, Math.ceil(a.length / 30))
+        page = Math.min(page, n)
+        $("thead").innerHTML = "<tr>" + labels[key].map((h) => "<th>" + h + "</th>").join("") + "</tr>"
+        $("tbody").innerHTML =
+          a
+            .slice((page - 1) * 30, page * 30)
+            .map(
+              (r) =>
+                "<tr>" +
+                row(r)
+                  .map((c) => "<td>" + c + "</td>")
+                  .join("") +
+                "</tr>",
+            )
+            .join("") || '<tr><td class="empty" colspan="7">暂无匹配记录</td></tr>'
+        $("#count").textContent = num(a.length) + " 条"
+        $("#summary").textContent = key === "calls" ? "筛选合计 " + total(a) : ""
+        $("#hint").textContent = hints[key]
+        $("#page").textContent = page + " / " + n
+        $("#prev").disabled = page === 1
+        $("#next").disabled = page === n
+      }
+      function switchTo(k) {
+        key = k
+        page = 1
+        document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-selected", b.dataset.key === key))
+        $("#mode").innerHTML = modes[key].map((s) => "<option>" + s + "</option>").join("")
+        render()
+      }
+      async function refresh(force = false) {
+        if ($("#sync").disabled) return
+        $("#sync").disabled = true
+        try {
+          const res = await fetch("data/__NONCE__" + (force ? "?refresh=1" : ""), {
+            credentials: "omit",
+            cache: "no-store",
+          })
+          if (res.status === 404) {
+            location.reload()
+            return
+          }
+          if (!res.ok) throw Error()
+          data = await res.json()
+          $("#warn").textContent = data.pools.length
+            ? [...new Set(data.pools.flatMap((p) => p.warnings))].join(" · ")
+            : "等待网关同步，可在 MG 供应商中刷新 wb2api 模型。"
+          $("#updated").textContent =
+            "用量 " +
+            time(Date.now()).slice(-8) +
+            (data.pools.length ? " · 网关 " + time(data.pools[0].time).slice(-8) : "")
+          render()
+        } catch {
+          $("#warn").textContent = "本机服务暂不可用，已保留上次结果。"
+        } finally {
+          $("#sync").disabled = false
+        }
+      }
+      document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => switchTo(b.dataset.key)))
+      for (const id of ["#search", "#realm", "#mode"])
+        $(id).oninput = () => {
+          page = 1
+          render()
+        }
+      $("#prev").onclick = () => {
+        page--
+        render()
+      }
+      $("#next").onclick = () => {
+        page++
+        render()
+      }
+      $("#sync").onclick = () => refresh(true)
+      switchTo(key)
+      refresh()
+      setInterval(() => {
+        if (!document.hidden) refresh()
+      }, 15000)
+    </script>
+  </body>
+</html>

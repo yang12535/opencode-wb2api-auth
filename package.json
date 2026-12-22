@@ -1,13 +1,16 @@
 {
   "name": "opencode-wb2api-auth",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Magpie provider for self-hosted wb2api gateways with live chat models and regional credit expiry.",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
-    "README.md"
+    "README.md",
+    "page",
+    "pool.mjs",
+    "page-server.mjs"
   ],
   "keywords": [
     "opencode",
@@ -24,9 +27,16 @@
     "name": "wb2api 自建网关",
     "summary": {
       "en": "Use a self-hosted wb2api gateway in Magpie. Track CN and Global credits and route by expiry.",
-      "zh": "接入自建 WorkBuddy2API 网关，同步模型、分域积分与到期时间。"
+      "zh": "同步分域并发、模型与限流，按请求查看 CN 和 Global 实扣积分。"
     },
-    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTUiIGZpbGw9IiMxODI5NDciLz48cGF0aCBkPSJNMTIgMThsMTAgMjkgMTAtMjMgMTAgMjMgMTAtMjkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzc4ZTVkNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2Utd2lkdGg9IjciLz48Y2lyY2xlIGN4PSI1MiIgY3k9IjE4IiByPSI2IiBmaWxsPSIjZmZjZjY5Ii8+PC9zdmc+"
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTUiIGZpbGw9IiMxODI5NDciLz48cGF0aCBkPSJNMTIgMThsMTAgMjkgMTAtMjMgMTAgMjMgMTAtMjkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzc4ZTVkNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBzdHJva2Utd2lkdGg9IjciLz48Y2lyY2xlIGN4PSI1MiIgY3k9IjE4IiByPSI2IiBmaWxsPSIjZmZjZjY5Ii8+PC9zdmc+",
+    "page": {
+      "title": "WB 积分",
+      "file": "page/index.html",
+      "service": {
+        "port": 17864
+      }
+    }
   },
   "license": "MIT",
   "author": "yang12535",
