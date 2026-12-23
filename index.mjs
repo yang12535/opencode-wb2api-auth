@@ -276,6 +276,7 @@ const REALMS = [
   ["global", "Global"],
 ]
 const PRIORITY = "expiring-free"
+const EXPIRY_TTL = 180000
 const expiryClock = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Shanghai",
   year: "numeric",
@@ -286,53 +287,70 @@ const expiryClock = new Intl.DateTimeFormat("sv-SE", {
   hourCycle: "h23",
 })
 
-// wb2api aggregates each account's packages by UTC+8 day. The timestamp is
-// that day's earliest deadline. Never infer a date from credits_expiring.
-function nextExpiry(status, realm, now) {
-  if (!Array.isArray(status?.accounts)) return
+function accountExpiry(account, now) {
+  const buckets = Array.isArray(account.credits_expiry_buckets)
+    ? account.credits_expiry_buckets
+    : [{ expires_at: account.credits_earliest_expiry, remain: account.credits_earliest_remaining }]
   let first
-  for (const a of status.accounts) {
-    if (a?.realm !== realm || a.disabled || !(creditNumber(a.credits) > 0)) continue
-    const buckets =
-      Array.isArray(a.credits_expiry_buckets) && a.credits_expiry_buckets.length
-        ? a.credits_expiry_buckets
-        : [{ expires_at: a.credits_earliest_expiry, remain: a.credits_earliest_remaining }]
-    const eligible =
-      !a.paused &&
-      !a.cooling &&
-      !a.reserve_blocked &&
-      !a.daily_credit_capped &&
-      !(a.in_flight_max > 0 && a.in_flight >= a.in_flight_max)
-    let left = Number(a.credits)
-    const rows = buckets
-      .map((b) => ({
-        at:
-          typeof b?.expires_at === "string" && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(b.expires_at)
-            ? Date.parse(b.expires_at)
-            : NaN,
-        amount: creditNumber(b?.remain),
-        estimated: !!b?.estimated,
-      }))
-      .filter((b) => b.at > now && b.amount > 0)
-      .sort((x, y) => x.at - y.at)
-    for (const row of rows) {
-      if (left <= 0 || (first && row.at > first.at)) break
-      const amount = Math.min(left, row.amount)
-      left -= amount
-      if (!first || row.at < first.at) first = { at: row.at, amount: 0, estimated: false, eligible: false }
-      first.amount += amount
-      first.estimated ||= row.estimated
-      first.eligible ||= eligible
-    }
+  for (const bucket of buckets) {
+    const stamp = bucket?.expires_at
+    if (typeof stamp !== "string" || !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(stamp)) continue
+    const at = Date.parse(stamp)
+    const amount = creditNumber(bucket.remain)
+    if (!(at > now && amount > 0) || (first && at > first.at)) continue
+    if (!first || at < first.at) first = { at, amount: 0, estimated: false }
+    first.amount = Math.min(Number(account.credits), first.amount + amount)
+    first.estimated ||= !!bucket.estimated
   }
   return first
+}
+
+function expiriesOf(status, now, cache) {
+  const accounts = status?.accounts
+  const active = new Set()
+  const expiries = new Map()
+  for (const account of Array.isArray(accounts) ? accounts : []) {
+    const balance = creditNumber(account?.credits)
+    if (!(balance > 0) || account.disabled || !REALMS.some(([realm]) => realm === account.realm)) continue
+    const available = creditNumber(status.credits?.by_realm?.[account.realm]?.available)
+    if (!(available > 0)) continue
+    const key = account.uid && `${account.realm}:${account.uid}`
+    const eligible = !account.paused && !account.cooling && !account.reserve_blocked && !account.daily_credit_capped
+    let entry = accountExpiry(account, now)
+    if (key && cache && eligible) {
+      const prior = cache.get(key)
+      const missing =
+        account.credits_expiry_buckets == null &&
+        account.credits_earliest_expiry == null &&
+        account.credits_earliest_remaining == null &&
+        creditNumber(account.credits_expiring) !== 0
+      if (entry && !entry.estimated) {
+        cache.set(key, { balance, available, entry, until: Math.min(entry.at, now + EXPIRY_TTL) })
+      } else if (missing && prior?.balance === balance && prior.available === available && now < prior.until) {
+        entry = { ...prior.entry, cached: true }
+      }
+      if (entry && !entry.estimated) active.add(key)
+    }
+    if (!entry) continue
+    const routable = eligible && !entry.estimated
+    const first = expiries.get(account.realm)
+    if (!first || (routable && !first.routable) || (routable === first.routable && entry.at < first.at)) {
+      expiries.set(account.realm, { ...entry, routable })
+    } else if (routable === first.routable && entry.at === first.at) {
+      first.amount += entry.amount
+      first.cached ||= entry.cached
+      first.estimated ||= entry.estimated
+    }
+  }
+  if (cache) for (const key of cache.keys()) if (!active.has(key)) cache.delete(key)
+  return expiries
 }
 
 function balanceText(available, quota) {
   return numberText(available) + (quota !== undefined ? " / " + numberText(quota) : "") + " credits"
 }
 
-function usageOf(status, { now = Date.now(), freePriority = false } = {}) {
+function usageOf(status, { now = Date.now(), freePriority = false, cache, models = [] } = {}) {
   const total = creditNumber(status?.total)
   const healthy = creditNumber(status?.healthy)
   const available = creditNumber(status?.credits?.available)
@@ -340,10 +358,13 @@ function usageOf(status, { now = Date.now(), freePriority = false } = {}) {
   const plan =
     total !== undefined && healthy !== undefined ? `WorkBuddy 账号池 · ${healthy}/${total} 健康` : "WorkBuddy 账号池"
   const windows = []
+  const expiries = expiriesOf(status, now, cache)
+  const freeModels = models.filter((model) => chatModel(model) && pricing(model).free).map((model) => model.id)
+  const unmetered = []
   const realms = REALMS.map(([realm, label]) => {
     const row = status?.credits?.by_realm?.[realm]
     const balance = creditNumber(row?.available)
-    const expiry = balance > 0 ? nextExpiry(status, realm, now) : undefined
+    const expiry = balance > 0 ? expiries.get(realm) : undefined
     return { realm, name: label + " 积分", balance, quota: creditNumber(row?.quota), expiry }
   }).filter((r) => r.balance !== undefined)
   // Older servers only expose a pool balance. Avoid counting the same
@@ -366,9 +387,20 @@ function usageOf(status, { now = Date.now(), freePriority = false } = {}) {
         ? { name, model: realm + ":", balance, balanceText: text, unit: "credits" }
         : { name, display: text, aside: true }
     windows.push(wallet)
+    const excluded = freeModels.filter((id) => id.startsWith(realm + ":"))
+    if (wallet.model && excluded.length) {
+      wallet.notModels = excluded
+      unmetered.push(...excluded)
+    }
+    if (wallet.model && balance > 0) {
+      wallet.limit = Math.max(balance, quota ?? 0)
+      wallet.amount = wallet.limit - balance
+      wallet.used = (100 * wallet.amount) / wallet.limit
+      wallet.outlasts = balance
+    }
     if (!expiry) continue
     const amount = Math.min(balance, expiry.amount)
-    if (expiry.estimated || !expiry.eligible) {
+    if (!expiry.routable) {
       const reason = expiry.estimated ? "推算" : "暂不可调度"
       windows.push({
         name: name + "到期",
@@ -379,8 +411,22 @@ function usageOf(status, { now = Date.now(), freePriority = false } = {}) {
     }
     wallet.runsOutAt = new Date(expiry.at).toISOString()
     wallet.runsOut = amount
+    wallet.outlasts = balance - amount
+    if (expiry.cached) wallet.balanceText += " · 到期数据来自缓存"
     // /status doesn't say whether a pack was purchased or granted.
     if (freePriority && expiry.at - now <= DAY) wallet.free = true
+  }
+  if (unmetered.length) {
+    windows.push({
+      name: "零倍率模型",
+      models: unmetered,
+      display: "不消耗积分",
+      free: true,
+      used: 0,
+      unit: "%",
+      limit: 100,
+      outlasts: 100,
+    })
   }
   return { plan, windows }
 }
@@ -399,7 +445,7 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
     const id = mg?.account?.(PROVIDER) || normalizeBaseURL(baseURLOf(auth))
     const prior = states.get(id)?.auth
     if (prior && (prior.key !== auth.key || baseURLOf(prior) !== baseURLOf(auth))) states.delete(id)
-    if (!states.has(id)) states.set(id, { caps: {}, lanes: {}, id })
+    if (!states.has(id)) states.set(id, { caps: {}, lanes: {}, id, expiryCache: new Map() })
     const state = states.get(id)
     if (getAuth) state.getAuth = getAuth
     state.auth = auth
@@ -412,12 +458,17 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
       return
     const get = (path) => readJSON(fetcher, state.auth, path, { root: true, timeout: 4500 }).catch(() => null)
     state.pending = (async () => {
-      const [status, limits, details] = await Promise.all([
+      const [status, limits, details, catalog] = await Promise.all([
         knownStatus ?? get("/status"),
         get("/panel/api/model_limits"),
         panel ? get("/panel/api/models") : null,
+        knownStatus && Date.now() - (state.modelsTime ?? 0) >= 60000 ? get("/v1/models") : null,
       ])
       state.time = Date.now()
+      if (Array.isArray(catalog?.data)) {
+        state.models = catalog.data.filter(chatModel)
+        state.modelsTime = state.time
+      }
       state.warnings = []
       if (Array.isArray(status?.accounts)) {
         state.breakdown = {}
@@ -559,12 +610,18 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
       async usage(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return { error: "请登录 wb2api 网关" }
+        let state
         try {
+          state = pool(auth, getAuth)
           const status = await readJSON(fetcher, auth, "/status", { root: true })
-          const usage = usageOf(status, { freePriority: mg?.option?.(PROVIDER, PRIORITY) === true })
-          if (mg && Array.isArray(status?.accounts)) {
-            const state = pool(auth, getAuth)
-            await sync(state, true, false, status)
+          const regional = mg && Array.isArray(status?.accounts)
+          if (regional) await sync(state, true, false, status)
+          const usage = usageOf(status, {
+            freePriority: mg?.option?.(PROVIDER, PRIORITY) === true,
+            cache: state.expiryCache,
+            models: state.models ?? state.details,
+          })
+          if (regional) {
             // A projected rolling quota is not a hard reset or an instruction to
             // override the gateway's own fallback chain.
             for (const r of state.rows ?? []) {
@@ -580,6 +637,7 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
           }
           return usage
         } catch (error) {
+          if (error?.status === 401) state?.expiryCache.clear()
           return { error: signInError(error), signIn: error?.status === 401 ? "expired" : "kept" }
         }
       },
@@ -593,6 +651,7 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
           const models = await listModels(fetcher, auth)
           const state = pool(auth)
           state.models = models
+          state.modelsTime = Date.now()
           await sync(state, true)
           const rows = new Map(state.rows?.map((r) => [r.id, r]))
           return Object.fromEntries(

@@ -210,7 +210,7 @@ describe("regional credit expiry", () => {
 
   test("shows estimates and unavailable credits without routing on them", () => {
     for (const flags of [{ cooling: true }, { reserve_blocked: true }, { daily_credit_capped: true },
-      { paused: true }, { in_flight: 2, in_flight_max: 2 }]) {
+      { paused: true }]) {
       const ws = windows(pool({ ...account("cn", pack(1)), ...flags }))
       expect(ws[2].display).toContain("暂不可调度")
       expect(ws.every(w => !w.runsOutAt && !w.free)).toBe(true)
@@ -219,6 +219,81 @@ describe("regional credit expiry", () => {
     expect(ws[2].display).toContain("2026-12-20 13:00 北京时间（推算）")
     expect(ws[1].runsOutAt).toBeUndefined()
     expect(ws[1].free).toBeUndefined()
+  })
+
+  test("reports the batch share and surviving balance even at full concurrency", () => {
+    const status = pool({ ...account("global", pack(9, 3)), credits: 1178, in_flight: 2, in_flight_max: 2 })
+    status.credits.by_realm.global = { available: 1178, quota: 1225 }
+    const wallet = windows(status)[2]
+    expect(wallet).toMatchObject({
+      limit: 1225, amount: 47, balance: 1178, runsOut: 3, outlasts: 1175, free: true,
+    })
+    expect(wallet.used).toBeCloseTo(100 * 47 / 1225)
+    expect(wallet.resetsAt).toBeUndefined()
+    status.credits.by_realm.global.quota = 0
+    expect(windows(status)[2]).toMatchObject({ limit: 1178, used: 0, amount: 0 })
+  })
+
+  test("blocked and estimated accounts do not inflate a routable deadline", () => {
+    const status = pool({ ...account("cn", pack(1)), paused: true }, account("cn", pack(2, 4)),
+      { ...account("cn", pack(2, 8)), cooling: true }, account("cn", { ...pack(2), estimated: true }))
+    expect(windows(status)[1]).toMatchObject({ runsOut: 4, runsOutAt: after(2), free: true })
+  })
+
+  test("draining the last batch clears expiry without presenting the wallet as a fresh week", () => {
+    const status = pool(account("global", pack(9, 0)))
+    status.credits.by_realm.global = { available: 1175, quota: 1225 }
+    const wallet = windows(status)[2]
+    expect(wallet).toMatchObject({ balance: 1175, outlasts: 1175, amount: 50, limit: 1225 })
+    expect(wallet.runsOutAt).toBeUndefined()
+    expect(wallet.free).toBeUndefined()
+  })
+
+  test("only reuses a missing expiry briefly for the same unchanged wallet", () => {
+    const cache = new Map()
+    const row = { uid: "one", realm: "cn", credits: 100 }
+    const read = (extra, seconds = 0) => _internal.usageOf(pool({ ...row, ...extra }),
+      { now: now + seconds * 1000, freePriority: true, cache }).windows[1]
+    const fresh = { credits_expiry_buckets: [pack(1, 3)] }
+    read(fresh)
+    expect(read({}, 60)).toMatchObject({ runsOut: 3, free: true })
+    expect(read({}, 120).balanceText).toContain("缓存")
+    expect(read({}, 180).runsOut).toBeUndefined()
+    read({ credits_expiry_buckets: [pack(0.01)] })
+    expect(read({}, 37).runsOut).toBeUndefined()
+    for (const update of [{ credits: 99 }, { uid: "two" }, { credits_expiry_buckets: [] },
+      { credits_earliest_remaining: 0 }, { credits_expiring: 0 }, { disabled: true }, { paused: true }]) {
+      read(fresh)
+      expect(read(update, 1).runsOut).toBeUndefined()
+      expect(read({}, 2).free).toBeUndefined()
+    }
+    read(fresh)
+    expect(read({ credits_expiry_buckets: [pack(40, 30)] }, 1)).toMatchObject({ runsOut: 30, runsOutAt: after(40) })
+    expect(read({}, 2).free).toBeUndefined()
+  })
+
+  test("usage scopes credits to spending models and forgets expiry after a key change", async () => {
+    const row = { uid: "one", realm: "global", credits: 100 }
+    let status = pool({ ...row, credits_expiry_buckets: [
+      { expires_at: new Date(Date.now() + 3600000).toISOString(), remain: 3 },
+    ] })
+    const plugin = await Wb2ApiAuthPlugin({ magpie: { account: () => "gateway" } }, {
+      fetcher: async (url) => url.endsWith("/v1/models") ? modelsResponse([
+        { id: "global:free", promo_factor: 0 }, { id: "global:paid", credits: "x0.11" },
+        { id: "cn:other", credits: "x0.00" },
+      ]) : Response.json(status),
+    })
+    const read = async (key) => (await plugin.auth.usage(async () => ({ ...auth, key }))).windows[2]
+    expect(await read("first")).toMatchObject({ runsOut: 3, notModels: ["global:free"] })
+    const free = (await plugin.auth.usage(async () => ({ ...auth, key: "first" }))).windows.at(-1)
+    expect(free).toMatchObject({
+      models: ["cn:other", "global:free"], free: true, used: 0, limit: 100, outlasts: 100, unit: "%",
+    })
+    expect(free.runsOutAt).toBeUndefined()
+    expect(free.balance).toBeUndefined()
+    status = pool(row)
+    expect((await read("first")).runsOut).toBe(3)
+    expect((await read("second")).runsOut).toBeUndefined()
   })
 
   test("reads the Magpie option at quota refresh, off by default", async () => {
