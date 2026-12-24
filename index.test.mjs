@@ -167,9 +167,8 @@ describe("regional credit expiry", () => {
   test("scopes expiry to each wallet, merging identical deadlines only", () => {
     const status = pool(account("cn", pack(40), pack(12, 3)), account("cn", pack(12, 6)),
       account("cn", pack(13, 5)), account("global", pack(1, 50)))
-    const [total, cn, global] = windows(status, false)
-    expect(total.aside).toBe(true)
-    expect(total.balance).toBeUndefined()
+    const [cn, global] = windows(status, false)
+    expect(_internal.usageOf(status, { now }).balance).toBe("全池 250 积分")
     expect(cn).toMatchObject({ balance: 150, model: "cn:", runsOut: 9, runsOutAt: after(12) })
     expect(global).toMatchObject({ balance: 100, model: "global:", runsOut: 50, runsOutAt: after(1) })
     expect([cn, global].every(w => !w.free && !w.resetsAt)).toBe(true)
@@ -177,20 +176,20 @@ describe("regional credit expiry", () => {
 
   test("only promotes confirmed grants within 24h and rolls to the next bucket", () => {
     const status = pool(account("cn", pack(24), pack(60)), account("global", pack(25)))
-    const [, cn, global] = windows(status)
+    const [cn, global] = windows(status)
     expect(cn.free).toBe(true)
     expect(global.free).toBeUndefined()
     const next = _internal.usageOf(status, { now: Date.parse(after(24)), freePriority: true }).windows
-    expect(next[1].runsOutAt).toBe(after(60))
-    expect(next[1].free).toBeUndefined()
-    expect(next[2].free).toBe(true)
+    expect(next[0].runsOutAt).toBe(after(60))
+    expect(next[0].free).toBeUndefined()
+    expect(next[1].free).toBe(true)
   })
 
   test("falls back to legacy earliest fields without double counting", () => {
     const legacy = { realm: "global", credits: 80, credits_earliest_expiry: after(1), credits_earliest_remaining: 50 }
-    expect(windows(pool(legacy))[2].runsOut).toBe(50)
-    expect(windows(pool({ ...legacy, credits_expiry_buckets: [pack(1, 4)] }))[2].runsOut).toBe(4)
-    expect(windows(pool({ ...legacy, credits_expiry_buckets: [pack(1, 0)] }))[2].runsOut).toBeUndefined()
+    expect(windows(pool(legacy))[1].runsOut).toBe(50)
+    expect(windows(pool({ ...legacy, credits_expiry_buckets: [pack(1, 4)] }))[1].runsOut).toBe(4)
+    expect(windows(pool({ ...legacy, credits_expiry_buckets: [pack(1, 0)] }))[1].runsOut).toBeUndefined()
   })
 
   test("skips disabled, expired, empty, ambiguous and unknown entries", () => {
@@ -203,9 +202,9 @@ describe("regional credit expiry", () => {
   test("caps stale snapshots by account and realm balances", () => {
     const status = pool({ ...account("cn", pack(1, 300)), credits: 7 }, account("global", pack(1)))
     status.credits.by_realm.global.available = 3
-    expect(windows(status).map(w => w.runsOut)).toEqual([undefined, 7, 3])
+    expect(windows(status).map(w => w.runsOut)).toEqual([7, 3])
     status.credits.by_realm.global.available = 0
-    expect(windows(status)[2]).toEqual({ name: "Global 积分", balance: 0, balanceText: "0 credits", model: "global:", unit: "credits" })
+    expect(windows(status)[1]).toEqual({ name: "Global 积分", balance: 0, balanceText: "0 credits", model: "global:", unit: "credits" })
   })
 
   test("shows estimates and unavailable credits without routing on them", () => {
@@ -217,34 +216,34 @@ describe("regional credit expiry", () => {
     }
     const ws = windows(pool(account("cn", { ...pack(1), estimated: true })))
     expect(ws[2].display).toContain("2026-12-20 13:00 北京时间（推算）")
-    expect(ws[1].runsOutAt).toBeUndefined()
-    expect(ws[1].free).toBeUndefined()
+    expect(ws[0].runsOutAt).toBeUndefined()
+    expect(ws[0].free).toBeUndefined()
   })
 
   test("reports the batch share and surviving balance even at full concurrency", () => {
     const status = pool({ ...account("global", pack(9, 3)), credits: 1178, in_flight: 2, in_flight_max: 2 })
     status.credits.by_realm.global = { available: 1178, quota: 1225 }
-    const wallet = windows(status)[2]
+    const wallet = windows(status)[1]
     expect(wallet).toMatchObject({
-      limit: 1225, amount: 47, balance: 1178, runsOut: 3, outlasts: 1175, free: true,
+      limit: 1225, amount: 47, runsOut: 3, outlasts: 1175, free: true,
     })
     expect(wallet.used).toBeCloseTo(100 * 47 / 1225)
     expect(wallet.resetsAt).toBeUndefined()
     status.credits.by_realm.global.quota = 0
-    expect(windows(status)[2]).toMatchObject({ limit: 1178, used: 0, amount: 0 })
+    expect(windows(status)[1]).toMatchObject({ limit: 1178, used: 0, amount: 0, balance: 1178 })
   })
 
   test("blocked and estimated accounts do not inflate a routable deadline", () => {
     const status = pool({ ...account("cn", pack(1)), paused: true }, account("cn", pack(2, 4)),
       { ...account("cn", pack(2, 8)), cooling: true }, account("cn", { ...pack(2), estimated: true }))
-    expect(windows(status)[1]).toMatchObject({ runsOut: 4, runsOutAt: after(2), free: true })
+    expect(windows(status)[0]).toMatchObject({ runsOut: 4, runsOutAt: after(2), free: true })
   })
 
   test("draining the last batch clears expiry without presenting the wallet as a fresh week", () => {
     const status = pool(account("global", pack(9, 0)))
     status.credits.by_realm.global = { available: 1175, quota: 1225 }
-    const wallet = windows(status)[2]
-    expect(wallet).toMatchObject({ balance: 1175, outlasts: 1175, amount: 50, limit: 1225 })
+    const wallet = windows(status)[1]
+    expect(wallet).toMatchObject({ outlasts: 1175, amount: 50, limit: 1225 })
     expect(wallet.runsOutAt).toBeUndefined()
     expect(wallet.free).toBeUndefined()
   })
@@ -253,7 +252,7 @@ describe("regional credit expiry", () => {
     const cache = new Map()
     const row = { uid: "one", realm: "cn", credits: 100 }
     const read = (extra, seconds = 0) => _internal.usageOf(pool({ ...row, ...extra }),
-      { now: now + seconds * 1000, freePriority: true, cache }).windows[1]
+      { now: now + seconds * 1000, freePriority: true, cache }).windows[0]
     const fresh = { credits_expiry_buckets: [pack(1, 3)] }
     read(fresh)
     expect(read({}, 60)).toMatchObject({ runsOut: 3, free: true })
@@ -283,17 +282,90 @@ describe("regional credit expiry", () => {
         { id: "cn:other", credits: "x0.00" },
       ]) : Response.json(status),
     })
-    const read = async (key) => (await plugin.auth.usage(async () => ({ ...auth, key }))).windows[2]
+    const read = async (key) => (await plugin.auth.usage(async () => ({ ...auth, key }))).windows[1]
     expect(await read("first")).toMatchObject({ runsOut: 3, notModels: ["global:free"] })
     const free = (await plugin.auth.usage(async () => ({ ...auth, key: "first" }))).windows.at(-1)
     expect(free).toMatchObject({
-      models: ["cn:other", "global:free"], free: true, used: 0, limit: 100, outlasts: 100, unit: "%",
+      models: ["global:free"], free: true, balance: 1, limit: 1, outlasts: 1, unit: "个 Global 免费模型",
     })
     expect(free.runsOutAt).toBeUndefined()
-    expect(free.balance).toBeUndefined()
+    expect(free.balanceText).toContain("余量未确认")
     status = pool(row)
     expect((await read("first")).runsOut).toBe(3)
     expect((await read("second")).runsOut).toBeUndefined()
+  })
+
+  test("uses regional meters and a scoped expiry line, without a third pool series", () => {
+    const status = pool(account("global", pack(3, 28)))
+    status.credits = {
+      available: 4921, quota: 12423,
+      by_realm: { cn: { available: 3803, quota: 11223 }, global: { available: 1118, quota: 1200 } },
+    }
+    const models = [{ id: "global:free", credits: "x0" }]
+    const usage = _internal.usageOf(status, { now, models })
+    expect(usage.balance).toBe("全池 4,921 / 12,423 积分")
+    const meters = usage.windows.filter(window => !window.aside && !window.family)
+    expect(meters.map(window => window.name)).toEqual(["CN 积分", "Global 积分"])
+    expect(meters.every(window => window.balance == null && window.balanceText == null)).toBe(true)
+    expect(meters[0].used).toBeCloseTo(100 * (11223 - 3803) / 11223)
+    expect(meters[1]).toMatchObject({ amount: 82, limit: 1200, runsOut: 28, outlasts: 1090 })
+    const detail = usage.windows.find(window => window.aside)
+    expect(detail).toMatchObject({
+      model: "global:", notModels: ["global:free"], display: "28 分 · 12-20 15:00 到期 · 其余 1,090 分",
+    })
+    expect(detail.runsOutAt).toBeUndefined()
+    expect(detail.used).toBeUndefined()
+  })
+
+  test("distinguishes an empty metered pool from a missing or stale total", () => {
+    const status = pool()
+    status.credits.by_realm.cn = { available: 0, quota: 8000 }
+    status.credits.by_realm.global = { available: 1200, quota: 1100 }
+    const [cn, global] = windows(status)
+    expect(cn).toMatchObject({ used: 100, amount: 8000, limit: 8000 })
+    expect(cn.balance).toBeUndefined()
+    expect(global).toMatchObject({ balance: 1200, balanceText: "1,200 credits", outlasts: 1200 })
+  })
+
+  test("keeps expiry cache attribution visible on a metered wallet", () => {
+    const cache = new Map()
+    const row = { ...account("cn", pack(1, 4)), uid: "one" }
+    const status = pool(row)
+    status.credits.by_realm.cn.quota = 300
+    _internal.usageOf(status, { now, cache })
+    delete row.credits_expiry_buckets
+    const read = seconds => _internal.usageOf(status, { now: now + seconds * 1000, cache }).windows
+    expect(read(60).find(window => window.aside).display).toContain("到期（缓存）")
+    expect(read(180).some(window => window.aside)).toBe(false)
+  })
+
+  test("reports each free model's own token balance without expiry or a synthetic percentage", () => {
+    const models = ["cn:fast", "global:fast", "global:other"].map(id => ({ id, promo_factor: 0 }))
+    const rows = [
+      { id: "global:fast", max: 100000000, tokens: 13139391, inferred: true },
+      { id: "cn:fast", max: 400000000, tokens: 0 },
+      { id: "global:other", max: 100000000, tokens: 99999999 },
+    ]
+    const usage = _internal.usageOf(pool(account("global", pack(1))), { now, models, rows })
+    const free = usage.windows.filter(window => window.free)
+    expect(free).toHaveLength(3)
+    expect(new Set(free.map(window => window.family)).size).toBe(3)
+    expect(free[0]).toMatchObject({ models: ["cn:fast"], balance: 400, limit: 400 })
+    expect(free[1]).toMatchObject({
+      models: ["global:fast"], balance: 86.860609, balanceText: "免积分 · 推算 · 86.86 / 100 M tokens", unit: "MTok · 免费（估）",
+    })
+    expect(free[2].balance).toBe(1)
+    expect(free.every(window => window.outlasts === window.limit && !window.runsOutAt && window.unit !== "%")).toBe(true)
+  })
+
+  test("does not turn estimated caps or missing readings into hard stops", () => {
+    const models = [{ id: "global:free", promo_factor: 0 }]
+    for (const row of [{ max: 20 }, { max: 20, tokens: 21 }, { max: 20, tokens: 0, degrading: true }]) {
+      const rows = [{ ...row, id: "global:free" }]
+      const free = _internal.usageOf(pool(), { now, models, rows }).windows.at(-1)
+      expect(free).toMatchObject({ models: ["global:free"], name: "Global 免积分目录", free: true })
+      expect(free.balanceText).not.toContain("tokens")
+    }
   })
 
   test("reads the Magpie option at quota refresh, off by default", async () => {
@@ -302,8 +374,8 @@ describe("regional credit expiry", () => {
     const hooks = await Wb2ApiAuthPlugin({ magpie: { option: (id, key) =>
       id === "wb2api" && key === "expiring-free" && enabled } }, { fetcher: async () => Response.json(status) })
     expect(hooks.auth.options[0].default).toBe(false)
-    expect((await hooks.auth.usage(async () => auth)).windows[1].free).toBeUndefined()
+    expect((await hooks.auth.usage(async () => auth)).windows[0].free).toBeUndefined()
     enabled = true
-    expect((await hooks.auth.usage(async () => auth)).windows[1].free).toBe(true)
+    expect((await hooks.auth.usage(async () => auth)).windows[0].free).toBe(true)
   })
 })

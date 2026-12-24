@@ -1,6 +1,6 @@
 {
   "name": "opencode-wb2api-auth",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Magpie provider for self-hosted wb2api gateways with live chat models and regional credit expiry.",
   "type": "module",

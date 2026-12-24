@@ -346,11 +346,54 @@ function expiriesOf(status, now, cache) {
   return expiries
 }
 
-function balanceText(available, quota) {
-  return numberText(available) + (quota !== undefined ? " / " + numberText(quota) : "") + " credits"
+function balanceText(available, quota, unit = "credits") {
+  return numberText(available) + (quota !== undefined ? " / " + numberText(quota) : "") + " " + unit
 }
 
-function usageOf(status, { now = Date.now(), freePriority = false, cache, models = [] } = {}) {
+function freeWindows(ids, byID, label) {
+  const windows = []
+  const fallback = []
+  for (const id of ids) {
+    const row = byID.get(id)
+    const max = creditNumber(row?.max)
+    const tokens = creditNumber(row?.tokens)
+    if (!(max > 0 && tokens !== undefined && tokens < max) || row.degrading || row.state === "locked") {
+      fallback.push(id)
+      continue
+    }
+    const scale = max >= 1e6 && max - tokens >= 1e4 ? 1e6 : 1
+    const left = (max - tokens) / scale
+    const symbol = scale === 1 ? "tokens" : "M tokens"
+    windows.push({
+      name: id,
+      family: id,
+      models: [id],
+      free: true,
+      balance: left,
+      balanceText: (row.inferred ? "免积分 · 推算" : "免积分") + " · " + balanceText(left, max / scale, symbol),
+      unit: (scale === 1 ? "tokens" : "MTok") + " · 免费" + (row.inferred ? "（估）" : ""),
+      amount: tokens / scale,
+      limit: max / scale,
+      outlasts: max / scale,
+    })
+  }
+  if (fallback.length) {
+    windows.push({
+      name: label + " 免积分目录",
+      family: label + " 免积分目录",
+      models: fallback,
+      free: true,
+      balance: ids.length,
+      balanceText: ids.length + " 个 · 余量未确认",
+      unit: "个 " + label + " 免费模型",
+      limit: ids.length,
+      outlasts: ids.length,
+    })
+  }
+  return windows
+}
+
+function usageOf(status, { now = Date.now(), freePriority = false, cache, models = [], rows = [] } = {}) {
   const total = creditNumber(status?.total)
   const healthy = creditNumber(status?.healthy)
   const available = creditNumber(status?.credits?.available)
@@ -359,13 +402,16 @@ function usageOf(status, { now = Date.now(), freePriority = false, cache, models
     total !== undefined && healthy !== undefined ? `WorkBuddy 账号池 · ${healthy}/${total} 健康` : "WorkBuddy 账号池"
   const windows = []
   const expiries = expiriesOf(status, now, cache)
-  const freeModels = models.filter((model) => chatModel(model) && pricing(model).free).map((model) => model.id)
+  const rates = new Map(models.filter(chatModel).map((model) => [model.id, pricing(model).free]))
+  const freeModels = [...rates.keys()].filter((id) => rates.get(id))
+  const byID = new Map(rows.map((row) => [row.id, row]))
   const unmetered = []
+  const details = []
   const realms = REALMS.map(([realm, label]) => {
     const row = status?.credits?.by_realm?.[realm]
     const balance = creditNumber(row?.available)
     const expiry = balance > 0 ? expiries.get(realm) : undefined
-    return { realm, name: label + " 积分", balance, quota: creditNumber(row?.quota), expiry }
+    return { realm, label, balance, quota: creditNumber(row?.quota), expiry }
   }).filter((r) => r.balance !== undefined)
   // Older servers only expose a pool balance. Avoid counting the same
   // credits twice when both regional wallets can be used for routing.
@@ -373,26 +419,33 @@ function usageOf(status, { now = Date.now(), freePriority = false, cache, models
     Array.isArray(status?.accounts) &&
     realms.length > 0 &&
     (realms.length === REALMS.length || available === undefined || realms[0].balance === available)
-  if (available !== undefined) {
+  const usage = { plan, windows }
+  if (available !== undefined && scoped) {
+    usage.balance = "全池 " + balanceText(available, quota, "积分")
+  } else if (available !== undefined) {
     const text = balanceText(available, quota)
     windows.push({
       name: "账号池积分",
-      ...(scoped ? { display: text, aside: true } : { balance: available, balanceText: text, unit: "credits" }),
+      balance: available,
+      balanceText: text,
+      unit: "credits",
     })
   }
-  for (const { realm, name, balance, quota, expiry } of realms) {
-    const text = balanceText(balance, quota)
-    const wallet =
-      scoped || expiry
-        ? { name, model: realm + ":", balance, balanceText: text, unit: "credits" }
-        : { name, display: text, aside: true }
-    windows.push(wallet)
-    const excluded = freeModels.filter((id) => id.startsWith(realm + ":"))
-    if (wallet.model && excluded.length) {
-      wallet.notModels = excluded
-      unmetered.push(...excluded)
+  for (const { realm, label, balance, quota, expiry } of realms) {
+    const name = label + " 积分"
+    const metered = quota > 0 && quota >= balance
+    const text = balanceText(balance, metered ? quota : undefined)
+    if (!scoped && !expiry) {
+      windows.push({ name, display: text, aside: true })
+      continue
     }
-    if (wallet.model && balance > 0) {
+    const excluded = freeModels.filter((id) => id.startsWith(realm + ":"))
+    const scope = { model: realm + ":", ...(excluded.length ? { notModels: excluded } : {}) }
+    unmetered.push(...freeWindows(excluded, byID, label))
+    const wallet = { name, ...scope, unit: "credits" }
+    windows.push(wallet)
+    if (!metered) Object.assign(wallet, { balance, balanceText: text })
+    if (balance > 0 || metered) {
       wallet.limit = Math.max(balance, quota ?? 0)
       wallet.amount = wallet.limit - balance
       wallet.used = (100 * wallet.amount) / wallet.limit
@@ -402,8 +455,9 @@ function usageOf(status, { now = Date.now(), freePriority = false, cache, models
     const amount = Math.min(balance, expiry.amount)
     if (!expiry.routable) {
       const reason = expiry.estimated ? "推算" : "暂不可调度"
-      windows.push({
+      details.push({
         name: name + "到期",
+        ...scope,
         aside: true,
         display: `${numberText(amount)} 分 · ${expiryClock.format(expiry.at)} 北京时间（${reason}）`,
       })
@@ -412,23 +466,20 @@ function usageOf(status, { now = Date.now(), freePriority = false, cache, models
     wallet.runsOutAt = new Date(expiry.at).toISOString()
     wallet.runsOut = amount
     wallet.outlasts = balance - amount
-    if (expiry.cached) wallet.balanceText += " · 到期数据来自缓存"
+    if (metered) {
+      const time = expiryClock.format(expiry.at).slice(5)
+      details.push({
+        name: label + " 临期（北京时间）",
+        ...scope,
+        aside: true,
+        display: `${numberText(amount)} 分 · ${time} 到期${expiry.cached ? "（缓存）" : ""} · 其余 ${numberText(wallet.outlasts)} 分`,
+      })
+    } else if (expiry.cached) wallet.balanceText += " · 到期数据来自缓存"
     // /status doesn't say whether a pack was purchased or granted.
     if (freePriority && expiry.at - now <= DAY) wallet.free = true
   }
-  if (unmetered.length) {
-    windows.push({
-      name: "零倍率模型",
-      models: unmetered,
-      display: "不消耗积分",
-      free: true,
-      used: 0,
-      unit: "%",
-      limit: 100,
-      outlasts: 100,
-    })
-  }
-  return { plan, windows }
+  windows.push(...details, ...unmetered)
+  return usage
 }
 
 function signInError(error) {
@@ -620,6 +671,7 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
             freePriority: mg?.option?.(PROVIDER, PRIORITY) === true,
             cache: state.expiryCache,
             models: state.models ?? state.details,
+            rows: state.rows,
           })
           if (regional) {
             // A projected rolling quota is not a hard reset or an instruction to
@@ -628,7 +680,7 @@ export const Wb2ApiAuthPlugin = async (_input, { fetcher = globalThis.fetch } = 
               if (!r.degrading && !["partial", "locked"].includes(r.state)) continue
               const label = r.degrading ? "降级中" : r.state === "locked" ? "受限" : "紧张"
               usage.windows.push({
-                name: r.id,
+                name: r.id + " · 可用账号",
                 models: [r.id],
                 aside: true,
                 display: label + " · 可用 " + r.available + "/" + r.count,
